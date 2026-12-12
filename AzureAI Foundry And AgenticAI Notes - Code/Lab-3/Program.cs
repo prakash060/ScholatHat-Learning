@@ -1,26 +1,40 @@
-﻿using Microsoft.Extensions.Configuration;
 using OpenAI;
 using OpenAI.Chat;
 using System.ClientModel;
 using System.Text.Json;
 
+string configurationDirectory = AppContext.BaseDirectory;
 using JsonDocument configuration = JsonDocument.Parse(
-    File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "appsettings.json")));
+    File.ReadAllText(Path.Combine(configurationDirectory, "appsettings.json")));
+string localConfigurationPath = Path.Combine(configurationDirectory, "appsettings.Local.json");
+using JsonDocument? localConfiguration = File.Exists(localConfigurationPath)
+    ? JsonDocument.Parse(File.ReadAllText(localConfigurationPath))
+    : null;
 
 JsonElement azureOpenAI = configuration.RootElement.TryGetProperty("AzureOpenAI", out JsonElement section)
     ? section
     : default;
+JsonElement localAzureOpenAI =
+    localConfiguration is not null &&
+    localConfiguration.RootElement.TryGetProperty("AzureOpenAI", out JsonElement localSection)
+        ? localSection
+        : default;
 
-string endpoint = GetSetting(azureOpenAI, "Endpoint");
-string apiKey = GetSetting(azureOpenAI, "ApiKey");
-string deployment = GetSetting(azureOpenAI, "Deployment");
+string endpoint = GetSetting(localAzureOpenAI, azureOpenAI, "Endpoint", "AzureOpenAI__Endpoint");
+string apiKey = GetSetting(localAzureOpenAI, azureOpenAI, "ApiKey", "AzureOpenAI__ApiKey");
+string deployment = GetSetting(localAzureOpenAI, azureOpenAI, "Deployment", "AzureOpenAI__Deployment");
 
 // Validate configuration
 if (string.IsNullOrWhiteSpace(endpoint) ||
     string.IsNullOrWhiteSpace(apiKey) ||
-    string.IsNullOrWhiteSpace(deployment))
+    string.IsNullOrWhiteSpace(deployment) ||
+    endpoint.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase) ||
+    apiKey.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase) ||
+    deployment.StartsWith("YOUR_", StringComparison.OrdinalIgnoreCase))
 {
-    Console.WriteLine("Error: Missing Azure OpenAI configuration values.");
+    Console.WriteLine(
+        "Error: Set Azure OpenAI values in appsettings.Local.json or the AzureOpenAI__Endpoint, " +
+        "AzureOpenAI__ApiKey, and AzureOpenAI__Deployment environment variables.");
     return;
 }
 
@@ -60,7 +74,21 @@ catch (Exception ex)
 Console.WriteLine("\nPress any key to exit...");
 Console.ReadKey();
 
-static string GetSetting(JsonElement section, string name) =>
-    section.ValueKind == JsonValueKind.Object && section.TryGetProperty(name, out JsonElement value)
+static string GetSetting(JsonElement localSection, JsonElement defaultSection, string name, string environmentVariable)
+{
+    string? environmentValue = Environment.GetEnvironmentVariable(environmentVariable);
+    if (!string.IsNullOrWhiteSpace(environmentValue))
+    {
+        return environmentValue;
+    }
+
+    string localValue = GetSectionSetting(localSection, name);
+    return string.IsNullOrWhiteSpace(localValue) ? GetSectionSetting(defaultSection, name) : localValue;
+}
+
+static string GetSectionSetting(JsonElement section, string name) =>
+    section.ValueKind == JsonValueKind.Object &&
+    section.TryGetProperty(name, out JsonElement value) &&
+    value.ValueKind == JsonValueKind.String
         ? value.GetString() ?? string.Empty
         : string.Empty;
